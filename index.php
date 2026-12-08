@@ -106,6 +106,6 @@ $labels = ['fail' => 'Fix this', 'warn' => 'Could be better', 'pass' => 'Good'];
     <p class="note">This is a quick outside check of the front page. It is not a full security audit. A good grade does not mean the site cannot be hacked.</p>
 <?php endif; ?>
 </main>
-<footer class="footer"><div class="footer-in"><span>Sitecheck is free and open source.</span><span>Made by Ninth Life Labs</span></div></footer>
+<footer class="footer"><div class="footer-in"><span>Sitecheck is free and open source.</span></div></footer>
 </body>
 </html>
