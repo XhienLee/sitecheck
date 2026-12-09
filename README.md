@@ -33,7 +33,10 @@ No installation on your site. Nothing on your site is changed. No logins, no pas
 ```bash
 php cli.php example.com
 php cli.php example.com --json
+php cli.php example.com --fail-under=B     # exit 1 if the grade is below B (or a score, like --fail-under=80)
 ```
+
+Without `--fail-under` the exit code is 1 only when a check outright fails. With it, a drop in grade fails too, which is what you want in a scheduled job. A bad value exits with 2.
 
 ## What does it check?
 
@@ -49,7 +52,10 @@ php cli.php example.com --json
 | Cookies | `Secure`, `HttpOnly` and `SameSite` on every cookie |
 | Version leaks | `Server` and `X-Powered-By` that announce exact software versions |
 | Private files | `.env`, `.git`, `phpinfo.php`, database dumps, backups, SSH keys and more. A file only counts when its **content** matches, so a site that answers 200 everywhere is not reported falsely |
+| Oldest TLS version | A server that still accepts TLS 1.0 or 1.1 weakens everyone's connection. Counts in the grade |
 | security.txt | A place for researchers to report problems |
+
+**Email and DNS records** (shown separately, **not** part of the grade): SPF and DMARC say who may send email as your domain, and CAA says which companies may issue certificates for it.
 
 ## Is it safe? What can it not do?
 
@@ -59,6 +65,17 @@ php cli.php example.com --json
 - It checks the **front page** from outside. It cannot see your code, your database or what is behind a login.
 - **A good grade is not a guarantee.** It is a quick health check, not a full security audit or a penetration test.
 - Only check sites you own or have permission to check.
+
+## Behind a proxy or CDN
+
+By default the app trusts nobody about the visitor's address: it uses the connection's own address. If you sit behind Cloudflare, a load balancer or a reverse proxy, every visitor would otherwise look like the proxy and share one rate limit. Tell the app which proxies to believe:
+
+```bash
+KIT_TRUSTED_PROXY=203.0.113.10,198.51.100.0/24      # only proxies you control or use
+KIT_FORWARDED_HEADER=X-Forwarded-For                 # or CF-Connecting-IP, if your CDN sets it
+```
+
+Only list real proxies: anyone else could fake the header. IPv6 visitors are grouped by their /64, since one person controls a whole /64. `kit.php` is a shared copy kept in the [phpkit](https://github.com/XhienLee/phpkit) repository; do not edit it here.
 
 ## Questions
 

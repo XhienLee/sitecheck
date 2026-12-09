@@ -40,6 +40,36 @@ check('cookies: missing flags are named', str_contains(sc_check_cookies(['set-co
 check('leaks: a version number is flagged, a bare name is not', sc_check_leaks(['server' => ['Apache/2.4.41']])[0]['level'] === 'warn' && sc_check_leaks(['server' => ['nginx']])[0]['level'] === 'pass');
 check('grade: all passes make an A, all fails an F', sc_grade([sc_f('a', 'pass', '', '', '', 10)])['grade'] === 'A' && sc_grade([sc_f('a', 'fail', '', '', '', 10)])['grade'] === 'F');
 
+$GLOBALS['sc_tls_probe'] = fn() => true;
+$t = sc_check_tls('example.com', null)[0];
+check('tls: accepting TLS 1.0/1.1 is a warning that counts', $t['level'] === 'warn' && $t['weight'] === 5 && str_contains($t['fix'], 'TLSv1.2'));
+$GLOBALS['sc_tls_probe'] = fn() => false;
+$t = sc_check_tls('example.com', null)[0];
+check('tls: refusing old versions passes', $t['level'] === 'pass' && $t['weight'] === 5);
+$GLOBALS['sc_tls_probe'] = fn() => null;
+$t = sc_check_tls('example.com', null)[0];
+check('tls: an untestable result is not counted in the grade', $t['level'] === 'warn' && $t['weight'] === 0);
+unset($GLOBALS['sc_tls_probe']);
+
+check('dns: the base domain ignores www and knows two-part endings', sc_base_domain('www.example.com') === 'example.com' && sc_base_domain('shop.example.com.ph') === 'example.com.ph' && sc_base_domain('a.b.school.edu.ph') === 'school.edu.ph' && sc_base_domain('example.org') === 'example.org');
+$recs = ['TXT:example.com' => [['txt' => 'v=spf1 include:_spf.google.com ~all']], 'TXT:_dmarc.example.com' => [['txt' => 'v=DMARC1; p=reject']], 'CAA:example.com' => [['flags' => 0, 'tag' => 'issue', 'value' => 'letsencrypt.org']]];
+$GLOBALS['sc_dns'] = fn($type, $name) => $GLOBALS['t_recs']["$type:$name"] ?? [];
+$GLOBALS['t_recs'] = $recs;
+$d = array_column(sc_check_dns('www.example.com'), 'level', 'id');
+check('dns: good records pass', $d === ['spf' => 'pass', 'dmarc' => 'pass', 'caa' => 'pass'], json_encode($d));
+$GLOBALS['t_recs'] = ['TXT:example.com' => [['txt' => 'v=spf1 +all']], 'TXT:_dmarc.example.com' => [['txt' => 'v=DMARC1; p=none']]];
+$d = array_column(sc_check_dns('example.com'), 'level', 'id');
+check('dns: +all, p=none and no CAA are each a warning', $d === ['spf' => 'warn', 'dmarc' => 'warn', 'caa' => 'warn'], json_encode($d));
+$GLOBALS['t_recs'] = [];
+$d = sc_check_dns('example.com');
+check('dns: missing records are warnings with a fix, never failures', count($d) === 3 && !in_array('fail', array_column($d, 'level'), true) && $d[0]['fix'] !== '' && $d[1]['fix'] !== '');
+$GLOBALS['t_recs'] = ['TXT:example.com' => [['txt' => 'v=spf1 -all'], ['txt' => 'v=spf1 a -all']]];
+check('dns: two SPF records are flagged', sc_check_dns('example.com')[0]['title'] === 'More than one SPF record');
+check('dns: addresses and bare names are skipped', sc_check_dns('127.0.0.1') === [] && sc_check_dns('localhost') === []);
+unset($GLOBALS['sc_dns']);
+$gradeBefore = sc_grade([sc_f('a', 'pass', '', '', '', 10), sc_f('b', 'warn', '', '', '', 0)]);
+check('grade: a zero-weight finding never changes the grade', $gradeBefore['score'] === 100);
+
 function start(string $target, int $port, string $work) {
     $p = proc_open([PHP_BINARY, '-S', "127.0.0.1:$port", dirname(__DIR__) . '/tests/target.php'], [0 => ['pipe', 'r'], 1 => ['file', "$work/$target.log", 'a'], 2 => ['file', "$work/$target.log", 'a']], $pipes, null, ['TARGET' => $target] + getenv());
     for ($i = 0; $i < 50 && !@fsockopen('127.0.0.1', $port); $i++) usleep(100000);
@@ -101,6 +131,10 @@ try {
     $cli = shell_exec('SITECHECK_ALLOW_PRIVATE=1 ' . PHP_BINARY . ' ' . escapeshellarg("$root/cli.php") . " http://127.0.0.1:$gp --json 2>&1");
     $j = json_decode((string) $cli, true);
     check('cli: json output works', is_array($j) && ($j['grade'] ?? '') !== '' && count($j['findings']) >= 8);
+    $cliRun = function (string $extra) use ($root, $gp): int { exec('SITECHECK_ALLOW_PRIVATE=1 ' . PHP_BINARY . ' ' . escapeshellarg("$root/cli.php") . " http://127.0.0.1:$gp $extra >/dev/null 2>&1", $o, $code); return $code; };
+    check('cli: --fail-under passes when the score is high enough', $cliRun('--fail-under=0') === 0 && $cliRun('--fail-under=F') === 0);
+    check('cli: --fail-under fails when the grade is below the bar, even with no "fix this" finding', $cliRun('--fail-under=100') === 1 && $cliRun('--fail-under=A') === 1);
+    check('cli: a bad --fail-under value is an error, not a pass', $cliRun('--fail-under=Z') === 2 && $cliRun('--fail-under=') === 2);
 } finally {
     foreach ([$good, $bad] as $p) { proc_terminate($p); proc_close($p); }
     exec('rm -rf ' . escapeshellarg($work));

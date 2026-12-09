@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__ . '/kit.php';
 
 
 const SC_UA = 'Sitecheck/1.0 (+passive security check)';
@@ -51,10 +52,7 @@ function sc_parse_target(string $input): array|string {
     return [$host, $port, $typedScheme];
 }
 
-function sc_public_ip(string $ip): bool {
-    return filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false
-        && !preg_match('/^(::ffff:|64:ff9b:|2002:|fe80:|fc|fd)/i', $ip);
-}
+function sc_public_ip(string $ip): bool { return kit_public_ip($ip); }
 
 function sc_resolve(string $host): array|string {
     if (filter_var($host, FILTER_VALIDATE_IP)) $ips = [$host];
@@ -261,6 +259,82 @@ function sc_check_securitytxt(string $scheme, string $host, ?int $port): array {
         : sc_f('securitytxt', 'warn', 'No security.txt', 'Researchers who find a problem have no clear way to tell you.', 'Add /.well-known/security.txt with a line like: Contact: mailto:security@yourdomain.com and an Expires date.', 3)];
 }
 
+// ---- minimum TLS version ----
+
+/** Tries to connect using only TLS 1.0 or 1.1. Returns true (accepted), false (refused by the server) or null (could not tell). */
+function sc_tls_old_accepted(string $host, ?int $port): ?bool {
+    if (isset($GLOBALS['sc_tls_probe'])) return ($GLOBALS['sc_tls_probe'])($host, $port);
+    if (!defined('CURL_SSLVERSION_MAX_TLSv1_1') || !defined('CURL_SSLVERSION_TLSv1_0')) return null;
+    $ips = sc_resolve($host);
+    if (is_string($ips)) return null;
+    $port ??= 443;
+    $ip = $ips[0];
+    $c = curl_init("https://$host:$port/");
+    curl_setopt_array($c, [
+        CURLOPT_RESOLVE => ["$host:$port:" . (str_contains($ip, ':') ? "[$ip]" : $ip)],
+        CURLOPT_NOBODY => true, CURLOPT_FOLLOWLOCATION => false, CURLOPT_TIMEOUT => 8, CURLOPT_CONNECTTIMEOUT => 5,
+        CURLOPT_USERAGENT => SC_UA, CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
+        CURLOPT_SSL_VERIFYPEER => false, CURLOPT_SSL_VERIFYHOST => 0,
+        CURLOPT_SSLVERSION => CURL_SSLVERSION_TLSv1_0 | CURL_SSLVERSION_MAX_TLSv1_1, CURLOPT_SSL_CIPHER_LIST => 'ALL:@SECLEVEL=0', // lets this one test speak old TLS
+    ]);
+    @curl_exec($c);
+    $errno = curl_errno($c);
+    $msg = strtolower(curl_error($c));
+    $handshook = curl_getinfo($c, CURLINFO_APPCONNECT_TIME) > 0; // the TLS handshake finished, whatever happened after
+    curl_close($c);
+    if ($errno === 0 || $handshook) return true;
+    // The server said no (protocol version alert) or closed the connection during the handshake.
+    if (preg_match('/protocol version|alert|handshake failure|wrong version|unsupported protocol|connection reset|unexpected eof|eof/', $msg) && !str_contains($msg, 'no protocols available') && !str_contains($msg, 'no cipher') ) return false;
+    return null; // our own computer refused to speak such an old version, or the connection failed: we cannot tell
+}
+
+function sc_check_tls(string $host, ?int $port): array {
+    $r = sc_tls_old_accepted($host, $port);
+    if ($r === true) return [sc_f('tls-version', 'warn', 'Old TLS versions are still switched on', 'The server still accepts TLS 1.0 or 1.1. Browsers stopped using them years ago, and they have known weaknesses.', "Allow only TLS 1.2 and 1.3.\nnginx:   ssl_protocols TLSv1.2 TLSv1.3;\nApache:  SSLProtocol -all +TLSv1.2 +TLSv1.3\nOn shared hosting, look for a minimum TLS version setting, or ask your host.", 5)];
+    if ($r === false) return [sc_f('tls-version', 'pass', 'Only modern TLS versions are accepted', 'TLS 1.0 and 1.1 are refused.', '', 5)];
+    return [sc_f('tls-version', 'warn', 'Could not test the minimum TLS version', 'This computer could not try old TLS versions, so the result is unknown. This part is not counted in the grade.', '', 0)];
+}
+
+// ---- email and DNS records (shown separately; they do not change the grade) ----
+
+/** The domain a site's email and certificate records usually live on (the site name without "www." and similar). */
+function sc_base_domain(string $host): string {
+    $labels = explode('.', $host);
+    $second = ['co', 'com', 'org', 'net', 'gov', 'edu', 'ac', 'or', 'ne', 'go'];
+    $keep = count($labels) >= 3 && strlen(end($labels)) === 2 && in_array($labels[count($labels) - 2], $second, true) ? 3 : 2;
+    return implode('.', array_slice($labels, -$keep));
+}
+
+function sc_dns(string $type, string $name): array {
+    if (isset($GLOBALS['sc_dns'])) return ($GLOBALS['sc_dns'])($type, $name);
+    $const = ['TXT' => DNS_TXT, 'CAA' => defined('DNS_CAA') ? DNS_CAA : null][$type] ?? null;
+    if ($const === null) return [];
+    return @dns_get_record($name, $const) ?: [];
+}
+
+function sc_check_dns(string $host): array {
+    if (filter_var($host, FILTER_VALIDATE_IP) || !str_contains($host, '.')) return [];
+    $d = sc_base_domain($host);
+    $out = [];
+    $txt = fn(string $n) => array_map(fn($r) => (string) ($r['txt'] ?? implode('', $r['entries'] ?? [])), sc_dns('TXT', $n));
+
+    $spf = array_values(array_filter($txt($d), fn($t) => preg_match('/^v=spf1(\s|$)/i', $t)));
+    if (count($spf) > 1) $out[] = sc_f('spf', 'warn', 'More than one SPF record', "$d has " . count($spf) . ' SPF records. Receivers may ignore all of them.', 'Combine them into one TXT record that starts with v=spf1.');
+    elseif (!$spf) $out[] = sc_f('spf', 'warn', 'No SPF record', "Without SPF, anyone can pretend to send email from $d, and real mail is more likely to land in spam. Ignore this if the domain never sends email.", "Add a TXT record on $d, for example:  v=spf1 include:_spf.your-mail-provider.com ~all");
+    else $out[] = sc_f('spf', preg_match('/\s\+?all\s*$/i', $spf[0]) ? 'warn' : 'pass', preg_match('/\s\+?all\s*$/i', $spf[0]) ? 'SPF allows anyone to send' : 'SPF record found', preg_match('/\s\+?all\s*$/i', $spf[0]) ? 'It ends with "all" or "+all", which lets any server send as you.' : 'Receivers can tell which servers may send email for this domain.', 'End the record with ~all or -all.');
+
+    $dm = array_values(array_filter($txt('_dmarc.' . $d), fn($t) => preg_match('/^v=DMARC1\b/i', $t)));
+    if (!$dm) $out[] = sc_f('dmarc', 'warn', 'No DMARC record', "DMARC tells receivers what to do with mail that fakes $d. Ignore this if the domain never sends email.", "Add a TXT record on _dmarc.$d, to start watching:  v=DMARC1; p=none; rua=mailto:you@$d\nThen move to p=quarantine once real mail passes.");
+    elseif (preg_match('/\bp\s*=\s*none\b/i', $dm[0])) $out[] = sc_f('dmarc', 'warn', 'DMARC only watches, it does not protect', 'The policy is p=none: fake mail is reported but still delivered.', 'Once reports look clean, change p=none to p=quarantine, then p=reject.');
+    else $out[] = sc_f('dmarc', 'pass', 'DMARC is set up', 'Receivers are told to quarantine or reject mail that fakes this domain.');
+
+    $caa = [];
+    foreach ([$host, $d] as $n) { $caa = sc_dns('CAA', $n); if ($caa) break; }
+    $out[] = $caa ? sc_f('caa', 'pass', 'A CAA record limits who may issue certificates', 'Only the certificate companies you named can issue one for this domain.')
+        : sc_f('caa', 'warn', 'No CAA record', 'Any certificate company may issue a certificate for this domain. A CAA record narrows that.', "Add a CAA record on $d, for example:  0 issue \"letsencrypt.org\"");
+    return $out;
+}
+
 function sc_grade(array $findings): array {
     $total = $got = 0;
     foreach ($findings as $f) {
@@ -290,13 +364,14 @@ function sc_scan(string $input): array {
     $fin = [$front['scheme'], $front['host'], $front['port']];
     $findings = array_merge(
         sc_check_https($http, $front, $host),
+        $https ? sc_check_tls($front['host'], $front['port']) : [],
         sc_check_headers($front['headers'], $https),
         sc_check_cookies($front['headers']),
         sc_check_leaks($front['headers']),
         sc_check_exposed(...[...$fin, $deadline]),
         sc_check_securitytxt(...$fin)
     );
-    return ['host' => $front['host'], 'url' => sprintf('%s://%s/', $front['scheme'], $front['host']), 'findings' => $findings] + sc_grade($findings);
+    return ['host' => $front['host'], 'url' => sprintf('%s://%s/', $front['scheme'], $front['host']), 'findings' => $findings, 'dns' => sc_check_dns($host)] + sc_grade($findings);
 }
 
 
@@ -325,8 +400,7 @@ function sc_allow(string $ip): bool {
     $db = sc_db();
     $db->exec('DELETE FROM hits WHERE at < ' . (time() - 3600));
     $secret = trim((string) file_get_contents(sc_data_dir() . '/secret'));
-    $net = str_contains($ip, ':') ? implode(':', array_slice(explode(':', $ip), 0, 4)) : $ip;
-    $who = hash_hmac('sha256', $net, $secret);
+    $who = hash_hmac('sha256', kit_net($ip), $secret);
     $perIp = (int) (getenv('SITECHECK_PER_IP_HOUR') ?: 10);
     $global = (int) (getenv('SITECHECK_GLOBAL_HOUR') ?: 300);
     $q = $db->prepare('SELECT COUNT(*) FROM hits WHERE who = ?');

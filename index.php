@@ -8,9 +8,9 @@ header('Referrer-Policy: no-referrer');
 header('Permissions-Policy: camera=(), microphone=(), geolocation=()');
 header('Cross-Origin-Opener-Policy: same-origin');
 header('Cache-Control: no-store');
-if (!empty($_SERVER['HTTPS'])) header('Strict-Transport-Security: max-age=31536000');
+if (kit_is_https()) header('Strict-Transport-Security: max-age=31536000');
 
-session_set_cookie_params(['httponly' => true, 'samesite' => 'Lax', 'secure' => !empty($_SERVER['HTTPS'])]);
+session_set_cookie_params(['httponly' => true, 'samesite' => 'Lax', 'secure' => kit_is_https()]);
 session_start();
 $_SESSION['csrf'] ??= bin2hex(random_bytes(16));
 
@@ -28,7 +28,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $error = 'Please confirm that you own this site or have permission to check it.';
     } else {
         try {
-            if (!sc_allow($_SERVER['REMOTE_ADDR'] ?? '0')) {
+            if (!sc_allow(kit_client_ip())) {
                 http_response_code(429);
                 $error = 'Too many checks from your network. Please try again in an hour.';
             } else {
@@ -73,7 +73,8 @@ $labels = ['fail' => 'Fix this', 'warn' => 'Could be better', 'pass' => 'Good'];
         <div><h2>What we look at</h2><ul class="ticks">
             <li>HTTPS and the security certificate</li>
             <li>The security settings your site tells browsers to use</li>
-            <li>Cookies, and software versions the server reveals</li>
+            <li>Old TLS versions, cookies, and software versions the server reveals</li>
+            <li>Email and DNS records: SPF, DMARC and CAA (shown apart from the grade)</li>
             <li>Private files left public, like <code>.env</code> and <code>.git</code></li>
         </ul></div>
         <div><h2>What we don't do</h2><ul class="ticks">
@@ -103,6 +104,16 @@ $labels = ['fail' => 'Fix this', 'warn' => 'Could be better', 'pass' => 'Good'];
         </article>
         <?php endforeach; ?>
     <?php endforeach; ?>
+    <?php if (!empty($report['dns'])): ?>
+        <h2 class="group">Email and DNS <span class="muted">(not part of the grade)</span></h2>
+        <?php foreach ($report['dns'] as $f): $lvl = $f['level'] === 'pass' ? 'pass' : 'warn'; ?>
+        <article class="item <?= $lvl ?>">
+            <h3><?= h($f['title']) ?></h3>
+            <?php if ($f['detail'] !== ''): ?><p><?= h($f['detail']) ?></p><?php endif; ?>
+            <?php if ($f['fix'] !== '' && $lvl !== 'pass'): ?><p class="fixlabel">How to fix</p><pre><?= h($f['fix']) ?></pre><?php endif; ?>
+        </article>
+        <?php endforeach; ?>
+    <?php endif; ?>
     <p class="note">This is a quick outside check of the front page. It is not a full security audit. A good grade does not mean the site cannot be hacked.</p>
 <?php endif; ?>
 </main>
