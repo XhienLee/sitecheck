@@ -117,6 +117,8 @@ Open <http://127.0.0.1:8800>. For real hosting use Apache or nginx with PHP-FPM 
 | Setting (environment variable) | Default | Meaning |
 |---|---|---|
 | `SITECHECK_DATA_DIR` | `sitecheck_data` next to the repo folder | Rate-limit database |
+| `KIT_TRUSTED_PROXY` | none | Proxies whose visitor-address header to believe, if the site sits behind Cloudflare or a proxy (see Behind a proxy or CDN) |
+| `KIT_FORWARDED_HEADER` | `X-Forwarded-For` | Header that holds the visitor address |
 | `SITECHECK_PER_IP_HOUR` | 10 | Checks one network can run per hour |
 | `SITECHECK_GLOBAL_HOUR` | 300 | Checks the whole site can run per hour |
 | `SITECHECK_ALLOW_PRIVATE` | off | `1` allows private addresses and any port. **Only for tests and local use, never on a public site** |
